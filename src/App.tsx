@@ -45,6 +45,14 @@ const INITIAL_HUD: HudSnapshot = {
   hazardsRammed: 0,
   timeOfDayId: 'morning',
   timeOfDayLabel: 'Crisp Alpine Morning',
+  snowDepthPct: 100,
+  snowDepthCm: 45,
+  plowHeat: 0.06,
+  plowHeatTier: 'cool',
+  weatherIntensity: 0.26,
+  weatherCondition: 'flurries',
+  weatherLabel: 'Light Flurries',
+  stormActive: false,
   statusMessage:
     'Clear 85% of the plaza (or 100% for the Perfectionist badge)! Chain drifts for a 10x Combo!',
 };

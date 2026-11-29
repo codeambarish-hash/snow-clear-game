@@ -590,13 +590,24 @@ export function stepSnowflakeParticle(
   dt: number,
   elapsedTime: number,
   boundsRadius = 26,
-  canopyHeight = 23
+  canopyHeight = 23,
+  weatherIntensity = 0.4
 ): SnowflakeParticle {
-  let nextY = flake.y - flake.fallSpeed * dt;
+  const clampedIntensity = Math.max(0.1, Math.min(1.0, weatherIntensity));
+  const speedMul = 0.72 + clampedIntensity * 0.95;
+  const swayMul = 0.7 + clampedIntensity * 1.1;
+  const windGustX = clampedIntensity > 0.65 ? (clampedIntensity - 0.65) * 4.2 : 0;
+
+  let nextY = flake.y - flake.fallSpeed * speedMul * dt;
   let nextX =
-    flake.x + Math.sin(elapsedTime * flake.swayFreq + flake.phase) * flake.swayAmp * dt;
+    flake.x +
+    (Math.sin(elapsedTime * flake.swayFreq + flake.phase) * flake.swayAmp * swayMul + windGustX) *
+      dt;
   let nextZ =
-    flake.z + Math.cos(elapsedTime * (flake.swayFreq * 0.85) + flake.phase) * (flake.swayAmp * 0.7) * dt;
+    flake.z +
+    Math.cos(elapsedTime * (flake.swayFreq * 0.85) + flake.phase) *
+      (flake.swayAmp * 0.7 * swayMul) *
+      dt;
 
   // Wrap around when snowflake touches the ground or drifts outside bounds
   if (nextY < 0.25) {
@@ -614,4 +625,228 @@ export function stepSnowflakeParticle(
     z: nextZ,
   };
 }
+
+// ============================================================================
+// PLAZA ACCUMULATED SNOW DEPTH & PLOW HEAT SYSTEM
+// ============================================================================
+
+export type PlowHeatTier = 'cool' | 'warm' | 'hot' | 'blazing';
+
+export interface PlazaSnowDepthResult {
+  depthPct: number; // 0..100
+  depthCm: number; // 0..48 cm visual readout
+}
+
+export function calculatePlazaSnowDepth(
+  remainingHpSum: number,
+  maxHpSum: number
+): PlazaSnowDepthResult {
+  if (maxHpSum <= 0) return { depthPct: 0, depthCm: 0 };
+  const ratio = Math.max(0, Math.min(1, remainingHpSum / maxHpSum));
+  return {
+    depthPct: Math.round(ratio * 100),
+    depthCm: Math.round(ratio * 45),
+  };
+}
+
+export function getPlowHeatTier(heat: number): PlowHeatTier {
+  if (heat >= 0.8) return 'blazing';
+  if (heat >= 0.55) return 'hot';
+  if (heat >= 0.28) return 'warm';
+  return 'cool';
+}
+
+export function stepPlowHeat(
+  currentHeat: number,
+  params: {
+    plowHeatUpgradeLevel: number;
+    driftsClearedThisFrame: number;
+    boosting: boolean;
+    moving: boolean;
+    comboMultiplier: number;
+    dt: number;
+  }
+): number {
+  const baseFloor = Math.min(0.65, (Math.max(1, params.plowHeatUpgradeLevel) - 1) * 0.14 + 0.06);
+  let nextHeat = currentHeat;
+
+  // Clearing snowdrifts and turbo boosting actively heat up the thermal blade
+  if (params.driftsClearedThisFrame > 0) {
+    nextHeat += params.driftsClearedThisFrame * 0.075 * (1 + (params.comboMultiplier - 1) * 0.12);
+  }
+  if (params.boosting) {
+    nextHeat += 0.42 * params.dt;
+  } else if (params.moving) {
+    // Gentle friction warmth while moving, slow cool toward base floor when not clearing
+    const coolTarget = Math.min(1, baseFloor + (params.comboMultiplier - 1) * 0.05);
+    const coolRate = nextHeat > coolTarget ? 0.14 : 0.28;
+    nextHeat += (coolTarget - nextHeat) * Math.min(1, coolRate * params.dt);
+  } else {
+    // Faster cooling back to upgrade base floor while parked
+    const coolRate = 0.24;
+    nextHeat += (baseFloor - nextHeat) * Math.min(1, coolRate * params.dt);
+  }
+
+  return Math.max(baseFloor, Math.min(1, nextHeat));
+}
+
+// ============================================================================
+// WEATHER INTENSITY & TIME-OF-DAY STORM MODULATION
+// ============================================================================
+
+export type WeatherCondition = 'flurries' | 'snowfall' | 'squall' | 'blizzard';
+
+export interface TimeOfDayWeatherProfile {
+  baseIntensity: number; // 0..1 baseline snowfall density
+  stormChancePerSec: number; // probability/sec of starting a storm once cooldown expires
+  stormIntensityTarget: number; // peak intensity during storm
+  stormDurationMin: number;
+  stormDurationMax: number;
+  cooldownMin: number;
+  cooldownMax: number;
+}
+
+export const TIME_OF_DAY_WEATHER_PROFILES: Record<TimeOfDayId, TimeOfDayWeatherProfile> = {
+  morning: {
+    baseIntensity: 0.26,
+    stormChancePerSec: 0.04,
+    stormIntensityTarget: 0.68,
+    stormDurationMin: 6,
+    stormDurationMax: 9,
+    cooldownMin: 18,
+    cooldownMax: 28,
+  },
+  sunset: {
+    baseIntensity: 0.38,
+    stormChancePerSec: 0.08,
+    stormIntensityTarget: 0.78,
+    stormDurationMin: 7,
+    stormDurationMax: 11,
+    cooldownMin: 12,
+    cooldownMax: 20,
+  },
+  alpenglow: {
+    baseIntensity: 0.52,
+    stormChancePerSec: 0.13,
+    stormIntensityTarget: 0.88,
+    stormDurationMin: 8,
+    stormDurationMax: 12,
+    cooldownMin: 8,
+    cooldownMax: 14,
+  },
+  night: {
+    baseIntensity: 0.68,
+    stormChancePerSec: 0.34,
+    stormIntensityTarget: 1.0,
+    stormDurationMin: 10,
+    stormDurationMax: 16,
+    cooldownMin: 3,
+    cooldownMax: 7,
+  },
+};
+
+export interface WeatherState {
+  intensity: number; // 0.15..1.0 smoothed live weather intensity
+  targetIntensity: number;
+  stormActive: boolean;
+  stormTimer: number;
+  nextStormCooldown: number;
+  condition: WeatherCondition;
+  conditionLabel: string;
+}
+
+export function getWeatherConditionInfo(
+  intensity: number,
+  stormActive: boolean,
+  timeOfDayId: TimeOfDayId
+): { condition: WeatherCondition; label: string } {
+  if (stormActive && (intensity >= 0.82 || timeOfDayId === 'night')) {
+    return {
+      condition: 'blizzard',
+      label: timeOfDayId === 'night' ? 'Night Blizzard' : 'Alpine Blizzard',
+    };
+  }
+  if (stormActive || intensity >= 0.66) {
+    return { condition: 'squall', label: 'Snow Squall' };
+  }
+  if (intensity >= 0.42) {
+    return { condition: 'snowfall', label: 'Steady Snowfall' };
+  }
+  return { condition: 'flurries', label: 'Light Flurries' };
+}
+
+export function createInitialWeatherState(timeOfDayId: TimeOfDayId): WeatherState {
+  const profile = TIME_OF_DAY_WEATHER_PROFILES[timeOfDayId];
+  const info = getWeatherConditionInfo(profile.baseIntensity, false, timeOfDayId);
+  return {
+    intensity: profile.baseIntensity,
+    targetIntensity: profile.baseIntensity,
+    stormActive: false,
+    stormTimer: 0,
+    nextStormCooldown: timeOfDayId === 'night' ? 2.5 : profile.cooldownMin,
+    condition: info.condition,
+    conditionLabel: info.label,
+  };
+}
+
+export function stepWeatherState(
+  state: WeatherState,
+  timeOfDayId: TimeOfDayId,
+  dt: number,
+  randomRoll: number
+): WeatherState {
+  const profile = TIME_OF_DAY_WEATHER_PROFILES[timeOfDayId];
+  let stormActive = state.stormActive;
+  let stormTimer = state.stormTimer;
+  let nextStormCooldown = state.nextStormCooldown;
+
+  // Keep cooldown bounded if player just switched to a stormier time of day (like Night)
+  if (!stormActive && nextStormCooldown > profile.cooldownMax) {
+    nextStormCooldown = profile.cooldownMin * 0.5;
+  }
+
+  if (stormActive) {
+    stormTimer = Math.max(0, stormTimer - dt);
+    if (stormTimer <= 0) {
+      stormActive = false;
+      nextStormCooldown =
+        profile.cooldownMin + randomRoll * (profile.cooldownMax - profile.cooldownMin);
+    }
+  } else {
+    nextStormCooldown = Math.max(0, nextStormCooldown - dt);
+    if (nextStormCooldown <= 0) {
+      const triggerProbability = Math.min(1, profile.stormChancePerSec * dt);
+      if (randomRoll < triggerProbability) {
+        stormActive = true;
+        stormTimer =
+          profile.stormDurationMin + randomRoll * (profile.stormDurationMax - profile.stormDurationMin);
+      }
+    }
+  }
+
+  const targetIntensity = stormActive ? profile.stormIntensityTarget : profile.baseIntensity;
+  const lerpAlpha = 1 - Math.exp(-2.8 * dt);
+  const intensity = Math.max(
+    0.15,
+    Math.min(1.0, state.intensity + (targetIntensity - state.intensity) * lerpAlpha)
+  );
+  const info = getWeatherConditionInfo(intensity, stormActive, timeOfDayId);
+
+  return {
+    intensity,
+    targetIntensity,
+    stormActive,
+    stormTimer,
+    nextStormCooldown,
+    condition: info.condition,
+    conditionLabel: info.label,
+  };
+}
+
+export function computeActiveSnowfallCount(weatherIntensity: number, maxSnowfallCount: number): number {
+  const clamped = Math.max(0.15, Math.min(1.0, weatherIntensity));
+  const minCount = Math.round(maxSnowfallCount * 0.16);
+  return Math.max(minCount, Math.min(maxSnowfallCount, Math.round(minCount + (maxSnowfallCount - minCount) * ((clamped - 0.15) / 0.85))));
+}
+
 

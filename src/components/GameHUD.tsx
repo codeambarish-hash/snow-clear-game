@@ -10,6 +10,7 @@ import {
   type AchievementId,
   type AchievementSpec,
   type AchievementProgressInput,
+  type PlowHeatTier,
 } from '../game/rules';
 import type { GamePhase, HudSnapshot } from './GameCanvas';
 
@@ -104,6 +105,59 @@ function SnowCoinIcon() {
     </svg>
   );
 }
+
+function SnowDepthHeatIcon({ tier }: { tier: PlowHeatTier }) {
+  const accent =
+    tier === 'blazing'
+      ? '#ef4444'
+      : tier === 'hot'
+      ? '#f97316'
+      : tier === 'warm'
+      ? '#fbbf24'
+      : '#38bdf8';
+  return (
+    <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+      <rect x="2" y="2" width="20" height="20" rx="5" fill="#0c1424" stroke={accent} strokeWidth="1.5" />
+      <path
+        d="M12 5.5v13M6.5 9l11 6M17.5 9l-11 6"
+        stroke={accent}
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="12" r="2.2" fill="#f8fafc" />
+    </svg>
+  );
+}
+
+const HEAT_TIER_STYLES: Record<
+  PlowHeatTier,
+  { barClass: string; borderClass: string; textClass: string; label: string }
+> = {
+  cool: {
+    barClass: 'bg-sky-400',
+    borderClass: 'border-sky-400/50',
+    textClass: 'text-sky-300',
+    label: 'COOL',
+  },
+  warm: {
+    barClass: 'bg-amber-400',
+    borderClass: 'border-amber-400/60',
+    textClass: 'text-amber-300',
+    label: 'WARM',
+  },
+  hot: {
+    barClass: 'bg-orange-500',
+    borderClass: 'border-orange-400/75',
+    textClass: 'text-orange-400',
+    label: 'HOT',
+  },
+  blazing: {
+    barClass: 'bg-red-500',
+    borderClass: 'border-red-400/85',
+    textClass: 'text-red-400',
+    label: 'BLAZING',
+  },
+};
 
 function UpgradeSvgIcon({ id }: { id: UpgradeId }) {
   return (
@@ -543,51 +597,100 @@ export default function GameHUD({
               </button>
             </div>
 
-              {/* Top-Center Cluster: Stage Clear Progress, Time-of-Day & Live Achievement Toast */}
+              {/* Top-Center Cluster: Stage Clear Progress, Plaza Snow Depth (Heat-Shifting), Weather Intensity & Live Toast */}
             <div className="hidden sm:flex flex-col items-center gap-2">
-              <div className="flex flex-col items-center hud-panel rounded-xl px-5 py-2.5 min-w-[330px]">
-                <div className="flex items-center justify-between gap-6 w-full text-xs font-bold tracking-wider uppercase text-slate-200 mb-0.5 whitespace-nowrap">
-                  <span>STAGE {hud.stage} · PLAZA</span>
-                  <span className="font-mono-tabular text-sky-300" data-testid="hud-clear-pct">
-                    {hud.clearPct}% / {hud.targetPct}% CLEARED
-                  </span>
-                </div>
-                <div
-                  className="w-full text-left text-[10px] font-semibold tracking-wider uppercase text-amber-300/95 mb-1.5"
-                  data-testid="hud-time-of-day"
-                >
-                  SKY: {hud.timeOfDayLabel} [C]
-                </div>
-                <div className="w-full h-3 bg-slate-950 rounded-full overflow-hidden border border-sky-400/40 mb-2">
-                  <div
-                    className="h-full bg-sky-400 transition-all duration-150"
-                    style={{ width: `${Math.min(100, hud.clearPct)}%` }}
-                  />
-                </div>
-                <div className="flex items-center justify-between w-full text-[11px] text-slate-300 gap-4">
-                  <span>BOOST [SPACE]</span>
-                  <div className="w-28 h-2 bg-slate-950 rounded-full overflow-hidden border border-amber-400/40">
-                    <div
-                      className="h-full bg-amber-400"
-                      style={{ width: `${Math.round(hud.boostCharge * 100)}%` }}
-                    />
-                  </div>
-                </div>
+              {(() => {
+                const heatStyle = HEAT_TIER_STYLES[hud.plowHeatTier];
+                return (
+                  <div className="flex flex-col items-center hud-panel rounded-xl px-4 py-2.5 min-w-[360px]">
+                    <div className="flex items-center justify-between gap-6 w-full text-xs font-bold tracking-wider uppercase text-slate-200 mb-0.5 whitespace-nowrap">
+                      <span>STAGE {hud.stage} · PLAZA</span>
+                      <span className="font-mono-tabular text-sky-300" data-testid="hud-clear-pct">
+                        {hud.clearPct}% / {hud.targetPct}% CLEARED
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-3 w-full text-[10px] font-semibold tracking-wider uppercase mb-1.5 whitespace-nowrap">
+                      <span className="text-amber-300/95" data-testid="hud-time-of-day">
+                        SKY: {hud.timeOfDayLabel} [C]
+                      </span>
+                      <span
+                        className={`font-mono-tabular ${
+                          hud.stormActive ? 'text-cyan-200 font-bold' : 'text-slate-300'
+                        }`}
+                        data-testid="hud-weather-intensity"
+                      >
+                        {hud.weatherLabel} · {Math.round(hud.weatherIntensity * 100)}%
+                      </span>
+                    </div>
 
-                {hud.stageTargetReached && (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    onClick={(e) => {
-                      e.currentTarget.blur();
-                      onNextStage();
-                    }}
-                    className="pointer-events-auto mt-2.5 w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
-                  >
-                    Advance to Stage {hud.stage + 1} [N] (Or Plow to 100%!)
-                  </button>
-                )}
-              </div>
+                    {/* Stage Clear Progress Bar */}
+                    <div className="w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border border-sky-400/40 mb-2">
+                      <div
+                        className="h-full bg-sky-400 transition-all duration-150"
+                        style={{ width: `${Math.min(100, hud.clearPct)}%` }}
+                      />
+                    </div>
+
+                    {/* Accumulated Plaza Snow Depth Bar (Color shifts as plow heats up) */}
+                    <div className="w-full mb-2" data-testid="hud-snow-depth">
+                      <div className="flex items-center justify-between w-full text-[10px] font-bold tracking-wider uppercase mb-1 whitespace-nowrap">
+                        <span className="flex items-center gap-1.5 text-slate-200">
+                          <SnowDepthHeatIcon tier={hud.plowHeatTier} />
+                          SNOW DEPTH ·{' '}
+                          <span className="font-mono-tabular text-white">
+                            {hud.snowDepthCm}cm ({hud.snowDepthPct}%)
+                          </span>
+                        </span>
+                        <span
+                          className={`font-mono-tabular ${heatStyle.textClass}`}
+                          data-testid="hud-plow-heat"
+                        >
+                          PLOW: {heatStyle.label} {Math.round(hud.plowHeat * 100)}%
+                        </span>
+                      </div>
+                      <div
+                        className={`w-full h-2.5 bg-slate-950 rounded-full overflow-hidden border transition-colors duration-300 ${heatStyle.borderClass}`}
+                        role="progressbar"
+                        aria-label="Accumulated plaza snow depth"
+                        aria-valuenow={hud.snowDepthPct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        <div
+                          data-testid="hud-snow-depth-bar"
+                          data-heat-tier={hud.plowHeatTier}
+                          className={`h-full transition-all duration-300 ${heatStyle.barClass}`}
+                          style={{ width: `${Math.min(100, Math.max(0, hud.snowDepthPct))}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between w-full text-[11px] text-slate-300 gap-4">
+                      <span>BOOST [SPACE]</span>
+                      <div className="w-28 h-2 bg-slate-950 rounded-full overflow-hidden border border-amber-400/40">
+                        <div
+                          className="h-full bg-amber-400"
+                          style={{ width: `${Math.round(hud.boostCharge * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    {hud.stageTargetReached && (
+                      <button
+                        type="button"
+                        tabIndex={-1}
+                        onClick={(e) => {
+                          e.currentTarget.blur();
+                          onNextStage();
+                        }}
+                        className="pointer-events-auto mt-2.5 w-full py-1.5 px-3 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-xs tracking-wide cursor-pointer whitespace-nowrap"
+                      >
+                        Advance to Stage {hud.stage + 1} [N] (Or Plow to 100%!)
+                      </button>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Celebratory Achievement Unlocked Toast Banner */}
               {activeToast && !achievementsOpen && (

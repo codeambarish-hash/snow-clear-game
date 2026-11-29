@@ -10,11 +10,20 @@ import {
   updateHazardEntity,
   getStageTimeOfDayPalette,
   stepSnowflakeParticle,
+  calculatePlazaSnowDepth,
+  getPlowHeatTier,
+  stepPlowHeat,
+  createInitialWeatherState,
+  stepWeatherState,
+  computeActiveSnowfallCount,
   type UpgradeLevels,
   type ComboState,
   type HazardEntity,
   type TimeOfDayId,
   type SnowflakeParticle,
+  type PlowHeatTier,
+  type WeatherCondition,
+  type WeatherState,
 } from '../game/rules';
 import {
   createProceduralTextures,
@@ -49,6 +58,14 @@ export interface HudSnapshot {
   hazardsRammed: number;
   timeOfDayId: TimeOfDayId;
   timeOfDayLabel: string;
+  snowDepthPct: number;
+  snowDepthCm: number;
+  plowHeat: number; // 0..1
+  plowHeatTier: PlowHeatTier;
+  weatherIntensity: number; // 0..1
+  weatherCondition: WeatherCondition;
+  weatherLabel: string;
+  stormActive: boolean;
   statusMessage: string;
 }
 
@@ -426,6 +443,8 @@ export default function GameCanvas({
       }
     }
 
+    const totalSnowMaxHp = snowCells.reduce((acc, c) => acc + c.maxHp, 0);
+
     const snowMoundGeo = new THREE.SphereGeometry(0.78, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.62);
     const snowMoundMat = new THREE.MeshStandardMaterial({
       color: 0xf4f9ff,
@@ -508,9 +527,9 @@ export default function GameCanvas({
       }
     };
 
-    // 10. Light Snowfall Particle Effect Overlay (Zero-GC InstancedMesh Canopy)
-    const SNOWFALL_COUNT = 220;
-    const snowflakes: SnowflakeParticle[] = Array.from({ length: SNOWFALL_COUNT }, (_, idx) => ({
+    // 10. Weather-Intensity Modulated Snowfall Particle Overlay (Zero-GC InstancedMesh Canopy)
+    const MAX_SNOWFALL_COUNT = 520;
+    const snowflakes: SnowflakeParticle[] = Array.from({ length: MAX_SNOWFALL_COUNT }, (_, idx) => ({
       x: ((idx * 37) % 52) - 26,
       y: ((idx * 19) % 22) + 0.5,
       z: ((idx * 29) % 44) - 22,
@@ -525,10 +544,10 @@ export default function GameCanvas({
     const flakeMat = new THREE.MeshBasicMaterial({
       color: 0xf8fbff,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.84,
       depthWrite: false,
     });
-    const snowfallInst = new THREE.InstancedMesh(flakeGeo, flakeMat, SNOWFALL_COUNT);
+    const snowfallInst = new THREE.InstancedMesh(flakeGeo, flakeMat, MAX_SNOWFALL_COUNT);
     snowfallInst.frustumCulled = false;
     snowfallInst.renderOrder = 5;
     scene.add(snowfallInst);
@@ -566,6 +585,10 @@ export default function GameCanvas({
     let stageTargetReached = false;
     let totalDriftsCleared = 0;
     let hazardsRammed = 0;
+    let plowHeat = 0.06;
+    let weatherState: WeatherState = createInitialWeatherState(initialPalette.id);
+    let weatherIntensity = weatherState.intensity;
+    let prevTimeOfDayId: TimeOfDayId = initialPalette.id;
     let statusMessage =
       'Clear 85% of the plaza (or 100% for the Perfectionist badge)! Chain drifts for a 10x Combo!';
 
@@ -655,6 +678,10 @@ export default function GameCanvas({
       hitstopTimer = 0;
       cameraTrauma = 0;
       stageTargetReached = false;
+      plowHeat = Math.min(0.65, (Math.max(1, upgradesRef.current.plowHeat) - 1) * 0.14 + 0.06);
+      weatherState = createInitialWeatherState(activeTod.id);
+      weatherIntensity = weatherState.intensity;
+      prevTimeOfDayId = activeTod.id;
 
       comboState = {
         count: 0,
@@ -794,6 +821,13 @@ export default function GameCanvas({
       victory = false
     ): HudSnapshot {
       const clearPct = calculateClearPercentage(clearedCount, snowCells.length);
+      let remainingHpSum = 0;
+      for (let i = 0; i < snowCells.length; i++) {
+        if (!snowCells[i].cleared) {
+          remainingHpSum += Math.max(0, snowCells[i].hp);
+        }
+      }
+      const snowDepth = calculatePlazaSnowDepth(remainingHpSum, totalSnowMaxHp);
       const tod = getStageTimeOfDayPalette(stageNumber, timeOffsetRef.current);
       return {
         score,
@@ -819,6 +853,14 @@ export default function GameCanvas({
         hazardsRammed,
         timeOfDayId: tod.id,
         timeOfDayLabel: tod.label,
+        snowDepthPct: snowDepth.depthPct,
+        snowDepthCm: snowDepth.depthCm,
+        plowHeat,
+        plowHeatTier: getPlowHeatTier(plowHeat),
+        weatherIntensity,
+        weatherCondition: weatherState.condition,
+        weatherLabel: weatherState.conditionLabel,
+        stormActive: weatherState.stormActive,
         statusMessage,
       };
     }
@@ -848,7 +890,25 @@ export default function GameCanvas({
       curHorizon.lerp(_targetHorizon, colorLerpAlpha);
       paintSkyGradient();
 
+      // Sync Weather Intensity with Time-of-Day (more frequent & stronger storms at night)
+      if (targetTod.id !== prevTimeOfDayId) {
+        prevTimeOfDayId = targetTod.id;
+        if (targetTod.id === 'night') {
+          weatherState = {
+            ...weatherState,
+            nextStormCooldown: Math.min(weatherState.nextStormCooldown, 1.0),
+          };
+        }
+      }
+      const prevStormActive = weatherState.stormActive;
+      weatherState = stepWeatherState(weatherState, targetTod.id, dt, Math.random());
+      weatherIntensity = weatherState.intensity;
+      if (currentPhase === 'playing' && !prevStormActive && weatherState.stormActive) {
+        statusMessage = `${weatherState.conditionLabel} rolling in! Snowfall density surging!`;
+      }
+
       sceneFog.color.copy(curHorizon);
+      sceneFog.density = 0.011 + weatherIntensity * 0.012;
       keyLight.color.lerp(_targetKey, colorLerpAlpha);
       keyLight.intensity = THREE.MathUtils.damp(keyLight.intensity, targetTod.keyIntensity, 7.5, dt);
       keyLight.position.x = THREE.MathUtils.damp(keyLight.position.x, targetTod.sunX, 7.5, dt);
@@ -877,7 +937,12 @@ export default function GameCanvas({
       snowMoundMat.color.lerp(_color, colorLerpAlpha);
       terrainMat.color.lerp(curHorizon, colorLerpAlpha * 0.65);
 
-      // Update continuous Light Snowfall Particle Overlay across all phases
+      // Update Weather-Intensity Modulated Snowfall Particle Overlay across all phases
+      const activeSnowfallCount = computeActiveSnowfallCount(weatherIntensity, MAX_SNOWFALL_COUNT);
+      snowfallInst.count = activeSnowfallCount;
+      overlayCanvas.dataset.weatherIntensity = weatherIntensity.toFixed(2);
+      overlayCanvas.dataset.activeFlakes = String(activeSnowfallCount);
+
       const ovW = overlayCanvas.width;
       const ovH = overlayCanvas.height;
       overlayCtx.clearRect(0, 0, ovW, ovH);
@@ -890,29 +955,47 @@ export default function GameCanvas({
       overlayCtx.fillStyle = topAtmoGrad;
       overlayCtx.fillRect(0, 0, ovW, ovH * 0.34);
 
-      for (let i = 0; i < SNOWFALL_COUNT; i++) {
-        snowflakes[i] = stepSnowflakeParticle(snowflakes[i], dt, elapsed, 26, 23);
+      const stormStreakX = weatherIntensity > 0.68 ? (weatherIntensity - 0.68) * 14 : 0;
+      for (let i = 0; i < activeSnowfallCount; i++) {
+        snowflakes[i] = stepSnowflakeParticle(
+          snowflakes[i],
+          dt,
+          elapsed,
+          26,
+          23,
+          weatherIntensity
+        );
         const f = snowflakes[i];
         _dummyObj.position.set(f.x, f.y, f.z);
         _dummyObj.rotation.set(elapsed * 1.2 + f.phase, elapsed * 0.9 + f.phase, 0);
-        _dummyObj.scale.setScalar(f.scale);
+        _dummyObj.scale.setScalar(f.scale * (0.88 + weatherIntensity * 0.32));
         _dummyObj.updateMatrix();
         snowfallInst.setMatrixAt(i, _dummyObj.matrix);
 
         // Project snowflake into 2D snowfall overlay canvas for crisp multi-depth winter atmosphere
         const sx = ((f.x + 26) / 52) * ovW;
         const sy = (1 - (f.y - 0.25) / 22.75) * ovH;
-        const radius = 1.6 + f.scale * 2.4;
-        const alpha = 0.38 + (f.scale / 1.45) * 0.42;
+        const radius = (1.4 + f.scale * 2.2) * (0.9 + weatherIntensity * 0.25);
+        const alpha = Math.min(0.92, (0.34 + (f.scale / 1.45) * 0.4) * (0.85 + weatherIntensity * 0.3));
 
-        overlayCtx.beginPath();
-        overlayCtx.arc(sx, sy, radius, 0, Math.PI * 2);
-        overlayCtx.fillStyle = `rgba(248, 252, 255, ${alpha.toFixed(2)})`;
-        overlayCtx.fill();
+        if (stormStreakX > 1.2) {
+          overlayCtx.beginPath();
+          overlayCtx.moveTo(sx, sy);
+          overlayCtx.lineTo(sx - stormStreakX, sy - radius * 2.2);
+          overlayCtx.strokeStyle = `rgba(240, 249, 255, ${(alpha * 0.85).toFixed(2)})`;
+          overlayCtx.lineWidth = Math.max(1.2, radius * 0.85);
+          overlayCtx.lineCap = 'round';
+          overlayCtx.stroke();
+        } else {
+          overlayCtx.beginPath();
+          overlayCtx.arc(sx, sy, radius, 0, Math.PI * 2);
+          overlayCtx.fillStyle = `rgba(248, 252, 255, ${alpha.toFixed(2)})`;
+          overlayCtx.fill();
+        }
       }
       snowfallInst.instanceMatrix.needsUpdate = true;
 
-      // Update truck blade width & heated edge glow
+      // Update truck blade width & live heated edge glow synced with plowHeat
       const bladeScaleX = 1 + (upgradesRef.current.bladeWidth - 1) * 0.22;
       plowRig.bladeGroup.scale.x = THREE.MathUtils.damp(
         plowRig.bladeGroup.scale.x,
@@ -920,8 +1003,27 @@ export default function GameCanvas({
         10,
         dt
       );
+      if (currentPhase !== 'playing') {
+        plowHeat = stepPlowHeat(plowHeat, {
+          plowHeatUpgradeLevel: upgradesRef.current.plowHeat,
+          driftsClearedThisFrame: 0,
+          boosting: false,
+          moving: false,
+          comboMultiplier: 1,
+          dt,
+        });
+      }
+      if (plowHeat >= 0.8) {
+        plowRig.heatedEdgeMat.emissive.setHex(0xff3b1f);
+      } else if (plowHeat >= 0.55) {
+        plowRig.heatedEdgeMat.emissive.setHex(0xff7722);
+      } else if (plowHeat >= 0.28) {
+        plowRig.heatedEdgeMat.emissive.setHex(0xfbbf24);
+      } else {
+        plowRig.heatedEdgeMat.emissive.setHex(0x38bdf8);
+      }
       plowRig.heatedEdgeMat.emissiveIntensity =
-        0.35 + (upgradesRef.current.plowHeat - 1) * 0.45 + (boostTimer > 0 ? 1.2 : 0);
+        0.3 + plowHeat * 1.85 + (boostTimer > 0 ? 0.65 : 0);
 
       plowRig.beaconLeft.rotation.y += dt * 8;
       plowRig.beaconRight.rotation.y -= dt * 8;
@@ -1073,6 +1175,29 @@ export default function GameCanvas({
             }
           } else {
             comboState = tickComboTimer(comboState, simDt);
+          }
+
+          // Update live plow heat from plowing activity, boost, combo & thermal upgrade
+          plowHeat = stepPlowHeat(plowHeat, {
+            plowHeatUpgradeLevel: upgradesRef.current.plowHeat,
+            driftsClearedThisFrame: moundsClearedThisFrame,
+            boosting: boostTimer > 0,
+            moving: Math.abs(playerSpeed) > 0.35,
+            comboMultiplier: comboState.multiplier,
+            dt: simDt,
+          });
+
+          // During heavy snowstorms, lightly thicken partially-plowed uncleared drifts
+          if (weatherState.stormActive && !stageTargetReached && weatherIntensity > 0.72) {
+            const dustAmount = 0.045 * weatherIntensity * simDt;
+            for (let i = 0; i < snowCells.length; i++) {
+              const cell = snowCells[i];
+              if (!cell.cleared && cell.hp < cell.maxHp) {
+                cell.hp = Math.min(cell.maxHp, cell.hp + dustAmount);
+                cell.visualScale = Math.max(0.2, cell.hp / cell.maxHp);
+                instancesDirty = true;
+              }
+            }
           }
 
           if (instancesDirty) {

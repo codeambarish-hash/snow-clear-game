@@ -15,6 +15,13 @@ import {
   getAchievementProgress,
   getStageTimeOfDayPalette,
   stepSnowflakeParticle,
+  calculatePlazaSnowDepth,
+  getPlowHeatTier,
+  stepPlowHeat,
+  TIME_OF_DAY_WEATHER_PROFILES,
+  createInitialWeatherState,
+  stepWeatherState,
+  computeActiveSnowfallCount,
   type UpgradeLevels,
   type ComboState,
   type HazardEntity,
@@ -185,4 +192,54 @@ test('snowfall particle drifts downward with wind sway and wraps to sky canopy a
   assert.equal(stepped.y, 23);
   assert.notEqual(stepped.x, flake.x);
 });
+
+test('plaza snow depth and plow heat tiers calculate and heat up accurately', () => {
+  const fullDepth = calculatePlazaSnowDepth(200, 200);
+  assert.equal(fullDepth.depthPct, 100);
+  assert.equal(fullDepth.depthCm, 45);
+
+  const halfDepth = calculatePlazaSnowDepth(100, 200);
+  assert.equal(halfDepth.depthPct, 50);
+  assert.equal(halfDepth.depthCm, 23);
+
+  assert.equal(getPlowHeatTier(0.1), 'cool');
+  assert.equal(getPlowHeatTier(0.4), 'warm');
+  assert.equal(getPlowHeatTier(0.65), 'hot');
+  assert.equal(getPlowHeatTier(0.9), 'blazing');
+
+  let heat = 0.06;
+  heat = stepPlowHeat(heat, {
+    plowHeatUpgradeLevel: 1,
+    driftsClearedThisFrame: 5,
+    boosting: true,
+    moving: true,
+    comboMultiplier: 2.5,
+    dt: 0.5,
+  });
+  assert.ok(heat > 0.55);
+  assert.equal(getPlowHeatTier(heat), 'hot');
+});
+
+test('weather intensity increases at night with higher storm frequency and scales snowfall density', () => {
+  const morningProfile = TIME_OF_DAY_WEATHER_PROFILES.morning;
+  const nightProfile = TIME_OF_DAY_WEATHER_PROFILES.night;
+
+  assert.ok(nightProfile.baseIntensity > morningProfile.baseIntensity);
+  assert.ok(nightProfile.stormChancePerSec > morningProfile.stormChancePerSec * 4);
+  assert.ok(nightProfile.cooldownMax < morningProfile.cooldownMin);
+
+  // Trigger a night storm with deterministic low random roll once cooldown expires
+  let nightWeather = createInitialWeatherState('night');
+  nightWeather = { ...nightWeather, nextStormCooldown: 0 };
+  const stormed = stepWeatherState(nightWeather, 'night', 0.5, 0.05);
+  assert.equal(stormed.stormActive, true);
+  assert.ok(stormed.targetIntensity > morningProfile.stormIntensityTarget);
+
+  // Particle density scales monotonically with Weather Intensity
+  const calmCount = computeActiveSnowfallCount(morningProfile.baseIntensity, 520);
+  const nightStormCount = computeActiveSnowfallCount(1.0, 520);
+  assert.ok(nightStormCount === 520);
+  assert.ok(nightStormCount > calmCount * 2.5);
+});
+
 
